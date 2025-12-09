@@ -131,6 +131,7 @@ class ShipperAdvancedOptionsMetabox
     {
         add_action("add_meta_boxes", [$this, "add_meta_boxes"]);
         add_action("save_post", [$this, "save_fields"]);
+        add_action('wp_ajax_shipper_submit_form_data', [$this, 'shipper_submit_form_data']);
     }
 
     public function add_meta_boxes()
@@ -263,47 +264,35 @@ class ShipperAdvancedOptionsMetabox
                 ?>
                 <script>
                     ( function() {
-                        const $ = jQuery
-                        jQuery('#submit_form_data').click((e) => {
+                        const $ = jQuery;
+                        $('#submit_form_data').click((e) => {
                             e.preventDefault();
                             $('#submit_form_data').attr('disabled', true);
                             const form = $('#ShipperAdvancedOptions').find('input:not([type="hidden"]), select, textarea');
-                            var formData = new FormData();
-                            const formInput = form.serializeArray()
+                            let formData = form.serializeArray();
+                            formData.push({name: 'action', value: 'shipper_submit_form_data'});
+                            formData.push({name: 'nonce', value: $('#AdvancedOptions_nonce').val()});
+                            formData.push({name: 'post_id', value: <?php echo $post->ID; ?>});
 
-                            for (let key in formInput) {
-                                formData.append(formInput[key]['name'], formInput[key]['value'])
-                            }
-                            var baseUrl = `<?php echo get_option("shipper_options")[
-                                "shipper_base_url"
-                            ];?>`;
-                            var settings = {
-                                'url': baseUrl,
-                                'method': "POST",
-                                'timeout': 0,
-                                'processData': false,
-                                'mimeType': "multipart/form-data",
-                                'contentType': false,
-                                'data': formData
-                            };
-
-                            if (baseUrl) {
-                                $.ajax(settings).done(function (response) {
-                                    form.attr('disabled', false);
-                                    $('#shipper_export_btn').attr('disabled', false);
-                                    $('#shipper_export_btn').attr('href', JSON.parse(response)?.lien);
-                                    document.cookie = `shipper_order_export_url_${<?php echo $post->ID; ?>}=${JSON.parse(response)?.lien}`;
-                                    <?php
-                                        $exportUrl = $_COOKIE['shipper_order_export_url_' . $post->ID];
-                                        if ( ! add_post_meta( $post->ID, 'shipper_order_export_url', $exportUrl, true ) ) { 
-                                            update_post_meta ( $post->ID, 'shipper_order_export_url', $exportUrl );
-                                        }
-                                    ?>
-                                }).fail(function() {
+                            $.ajax({
+                                url: "<?php echo admin_url( 'admin-ajax.php' ); ?>",
+                                method: 'POST',
+                                data: formData,
+                                success: function(response) {
+                                    if(response.success) {
+                                        form.attr('disabled', false);
+                                        $('#shipper_export_btn').attr('disabled', false).attr('href', response.data.lien);
+                                    } else {
+                                        alert(response.data);
+                                    }
                                     $('#submit_form_data').attr('disabled', false);
-                                });
-                            }
-                        })
+                                },
+                                error: function() {
+                                    alert('An error occurred');
+                                    $('#submit_form_data').attr('disabled', false);
+                                }
+                            });
+                        });
                     } )();
                 </script>
                 <?php
@@ -312,7 +301,7 @@ class ShipperAdvancedOptionsMetabox
 
     public function format_rows($label, $input, $fieldType)
     {
-        if ($fieldType !== 'button' || $fieldType !== 'href') {
+        if ($fieldType !== 'button' && $fieldType !== 'href') {
             return '<div style="margin-top: 10px;"><strong>' .
                 $label .
                 "</strong></div><div>" .
@@ -359,18 +348,45 @@ class ShipperAdvancedOptionsMetabox
         }
     }
 
-    /**
-     * Returns an option value.
-     */
-    protected function get_option_value($option_name)
-    {
-        $option = get_option($this->option_name);
-        if (!array_key_exists($option_name, $option)) {
-            return array_key_exists("default", $this->settings[$option_name])
-                ? $this->settings[$option_name]["default"]
-                : "";
+
+    public function shipper_submit_form_data() {
+        if ( !isset($_POST['nonce']) || ! wp_verify_nonce( $_POST['nonce'], 'AdvancedOptions_data' ) ) {
+            wp_send_json_error( 'Nonce verification failed' );
         }
-        return $option[$option_name];
+
+        $api_url = get_option("shipper_options")["shipper_base_url"];
+
+        $body = $_POST;
+        unset($body['action']);
+        unset($body['nonce']);
+        unset($body['post_id']);
+
+        $response = wp_remote_post($api_url, [
+            'method'      => 'POST',
+            'timeout'     => 45,
+            'redirection' => 5,
+            'httpversion' => '1.0',
+            'blocking'    => true,
+            'headers'     => [],
+            'body'        => $body,
+            'cookies'     => []
+        ]);
+
+        if ( is_wp_error( $response ) ) {
+            wp_send_json_error( $response->get_error_message() );
+        } else {
+            $body = wp_remote_retrieve_body( $response );
+            $data = json_decode( $body );
+
+            if ( $data && isset($data->lien) ) {
+                if(isset($_POST['post_id'])){
+                    update_post_meta( $_POST['post_id'], 'shipper_order_export_url', $data->lien );
+                }
+                wp_send_json_success( ['lien' => $data->lien] );
+            } else {
+                wp_send_json_error( 'Invalid response from API' );
+            }
+        }
     }
 }
 
